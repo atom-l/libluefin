@@ -123,10 +123,5 @@ tar -zxvf /tmp/usvg.tar.gz -C /usr/bin/ && chmod +x /usr/bin/resvg
 rm -f /etc/profile.d/nano-default-editor.csh
 rm -f /etc/profile.d/nano-default-editor.sh
 
-#安装witr
-WITRURL=$(curl -s https://api.github.com/repos/pranshuparmar/witr/releases/latest | jq -r '.assets[] | select(.name | endswith("linux-amd64.rpm")) | .browser_download_url' | tr -d '\n')
-curl -L "$WITRURL" -o /tmp/witr.rpm
-rpm -i /tmp/witr.rpm
-
 #编译gnome配置(注意要保持在本文件末尾)
 glib-compile-schemas /usr/share/glib-2.0/schemas
