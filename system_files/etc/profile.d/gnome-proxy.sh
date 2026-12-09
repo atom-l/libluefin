@@ -1,63 +1,71 @@
-# /etc/profile.d/gnome-proxy.sh                                                                                                                                                                                                                                              
-# Keep the http_proxy / https_proxy / all_proxy / no_proxy environment variables                                                                                                                                                                                             
-# in sync with GNOME "Network Proxy" (org.gnome.system.proxy).                                                                                                                                                                                                               
-#   mode = manual  -> populate from GNOME settings                                                                                                                                                                                                                           
-#   mode = none/auto -> unset them                                                                                                                                                                                                                                           
-# Runs once per interactive shell start. Reflects whatever GNOME shows *now*,                                                                                                                                                                                                
-# so re-sourcing (or opening a new Ghostty window) after changing the setting                                                                                                                                                                                                
-# picks up the new state, including clearing the vars when proxy is disabled.                                                                                                                                                                                                
+# shellcheck shell=bash
+# Login shells sync only on GNOME. The Brew wrapper opts in as the brew owner,
+# who may have saved desktop settings even when there is no active session.
+_libluefin_sync_proxy() {
+    local mode kind host port bypass same http='' https='' socks=''
+    case "${XDG_CURRENT_DESKTOP:-}" in
+        *GNOME*) ;;
+        *) [ "${LIBLUEFIN_BREW_PROXY:-}" = 1 ] || return 0 ;;
+    esac
+    command -v gsettings >/dev/null 2>&1 || return 0
+    mode=$(gsettings get org.gnome.system.proxy mode 2>/dev/null) || return 0
+    case "$mode" in
+        "'manual'") ;;
+        "'none'"|"'auto'")
+            unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
+            return 0 ;;
+        *) return 0 ;;
+    esac
 
-command -v gsettings >/dev/null 2>&1 || return 0 2>/dev/null || exit 0                                                                                                                                                                                                       
+    # Do not partially replace the environment if a settings query fails.
+    for kind in http https socks; do
+        host=$(gsettings get "org.gnome.system.proxy.$kind" host 2>/dev/null) || return 0
+        host=${host#\'}; host=${host%\'}
+        [ -n "$host" ] || continue
+        port=$(gsettings get "org.gnome.system.proxy.$kind" port 2>/dev/null) || return 0
+        case "$port" in ''|0|*[!0-9]*) continue ;; esac
+        case "$host" in \[*\]) ;; *:*) host="[$host]" ;; esac
+        case "$kind" in
+            http)  http="http://$host:$port" ;;
+            https) https="http://$host:$port" ;;
+            socks) socks="socks5h://$host:$port" ;;
+        esac
+    done
+    same=$(gsettings get org.gnome.system.proxy use-same-proxy 2>/dev/null) || return 0
+    bypass=$(gsettings get org.gnome.system.proxy ignore-hosts 2>/dev/null) || return 0
+    # Read quoted GVariant strings individually. A comma, space or bare star
+    # inside one GNOME entry must not turn into extra libcurl bypass rules.
+    bypass=$(printf '%s\n' "$bypass" | LC_ALL=C awk '
+        {
+            sub(/^@as /, "")
+            if ($0 !~ /^\[.*\]$/) exit 1
+            rest = substr($0, 2, length($0) - 2)
+            while (length(rest)) {
+                if (!match(rest, /^(\047([^\047\\]|\\.)*\047|"([^"\\]|\\.)*")/)) exit 1
+                host = substr(rest, 2, RLENGTH - 2)
+                rest = substr(rest, RLENGTH + 1)
+                if (length(rest) && !sub(/^,[[:space:]]*/, "", rest)) exit 1
+                sub(/^\*\./, ".", host)
+                if (host ~ /^\[[0-9A-Fa-f:.]+\]$/) host = substr(host, 2, length(host) - 2)
+                # DNS suffix / IPv4, IPv4 CIDR, or IPv6 with optional CIDR.
+                # A port-qualified exemption cannot be represented by NO_PROXY.
+                if (host ~ /^\.?[[:alnum:]_-]+(\.[[:alnum:]_-]+)*\.?$/ ||
+                    host ~ /^[0-9]+(\.[0-9]+){3}\/[0-9]+$/ ||
+                    (host ~ /:.*:/ && host ~ /^[[:xdigit:].:]+(\/[0-9]+)?$/)) {
+                    out = out (length(out) ? "," : "") host
+                }
+            }
+            print out
+        }') || return 0
 
-# Only meaningful inside a graphical GNOME session.                                                                                                                                                                                                                          
-case "${XDG_CURRENT_DESKTOP:-}" in *GNOME*) ;; *) return 0 2>/dev/null || exit 0 ;; esac                                                                                                                                                                                     
-
-mode=$(gsettings get org.gnome.system.proxy mode 2>/dev/null)                                                                                                                                                                                                                
-# strip surrounding single quotes: 'manual' -> manual                                                                                                                                                                                                                        
-mode=${mode#\'}; mode=${mode%\'}                                                                                                                                                                                                                                             
-
-if [ "$mode" != "manual" ]; then                                                                                                                                                                                                                                             
-    unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY                                                                                                                                                                                
-    unset mode                                                                                                                                                                                                                                                               
-    return 0 2>/dev/null || exit 0                                                                                                                                                                                                                                           
-fi                                                                                                                                                                                                                                                                           
-
-_gp_get() {  # $1=schema-child $2=key  -> prints value or nothing                                                                                                                                                                                                            
-    v=$(gsettings get "org.gnome.system.proxy.$1" "$2" 2>/dev/null)                                                                                                                                                                                                          
-    v=${v#\'}; v=${v%\'}                                                                                                                                                                                                                                                     
-    [ "$v" != "none" ] && [ -n "$v" ] && printf '%s' "$v"                                                                                                                                                                                                                    
-}                                                                                                                                                                                                                                                                            
-
-_h=$(_gp_get http host); _p=$(_gp_get http port)                                                                                                                                                                                                                             
-if [ -n "$_h" ] && [ -n "$_p" ]; then                                                                                                                                                                                                                                        
-    export http_proxy="http://$_h:$_p" HTTP_PROXY="http://$_h:$_p"                                                                                                                                                                                                           
-else                                                                                                                                                                                                                                                                         
-    unset http_proxy HTTP_PROXY                                                                                                                                                                                                                                              
-fi                                                                                                                                                                                                                                                                           
-
-_h=$(_gp_get https host); _p=$(_gp_get https port)                                                                                                                                                                                                                           
-if [ -n "$_h" ] && [ -n "$_p" ]; then                                                                                                                                                                                                                                        
-    export https_proxy="http://$_h:$_p" HTTPS_PROXY="http://$_h:$_p"                                                                                                                                                                                                         
-else                                                                                                                                                                                                                                                                         
-    unset https_proxy HTTPS_PROXY                                                                                                                                                                                                                                            
-fi                                                                                                                                                                                                                                                                           
-
-_h=$(_gp_get socks host); _p=$(_gp_get socks port)                                                                                                                                                                                                                           
-if [ -n "$_h" ] && [ -n "$_p" ]; then                                                                                                                                                                                                                                        
-    export all_proxy="socks5h://$_h:$_p" ALL_PROXY="socks5h://$_h:$_p"                                                                                                                                                                                                       
-else                                                                                                                                                                                                                                                                         
-    unset all_proxy ALL_PROXY                                                                                                                                                                                                                                                
-fi                                                                                                                                                                                                                                                                           
-
-# ignore-hosts -> no_proxy. gsettings returns: @as ['a','b']  or  @as []                                                                                                                                                                                                     
-_nop=$(gsettings get org.gnome.system.proxy ignore-hosts 2>/dev/null)                                                                                                                                                                                                        
-_nop=${_nop#@as }; _nop=${_nop#[}; _nop=${_nop%]}; _nop=${_nop//\'/}                                                                                                                                                                                                         
-_nop=${_nop//,/,}                                                                                                                                                                                                                                                            
-if [ -n "$_nop" ]; then                                                                                                                                                                                                                                                      
-    export no_proxy="$_nop" NO_PROXY="$_nop"                                                                                                                                                                                                                                 
-else                                                                                                                                                                                                                                                                         
-    unset no_proxy NO_PROXY                                                                                                                                                                                                                                                  
-fi                                                                                                                                                                                                                                                                           
-
-unset -f _gp_get                                                                                                                                                                                                                                                             
-unset _h _p _nop mode
+    # GNOME uses HTTP for HTTPS when there is no separate HTTPS endpoint.
+    https=${https:-$http}
+    if [ -z "$socks" ] && [ "$same" = true ]; then socks=$http; fi
+    unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
+    if [ -n "$http" ]; then export http_proxy="$http" HTTP_PROXY="$http"; fi
+    if [ -n "$https" ]; then export https_proxy="$https" HTTPS_PROXY="$https"; fi
+    if [ -n "$socks" ]; then export all_proxy="$socks" ALL_PROXY="$socks"; fi
+    if [ -n "$bypass" ]; then export no_proxy="$bypass" NO_PROXY="$bypass"; fi
+}
+_libluefin_sync_proxy
+unset -f _libluefin_sync_proxy

@@ -1,0 +1,6 @@
+#!/bin/bash
+# uupd runs this as the owner of the Homebrew prefix, not in a login shell.
+case ${1:-} in
+    update|upgrade) LIBLUEFIN_BREW_PROXY=1 . /etc/profile.d/gnome-proxy.sh ;;
+esac
+exec /home/linuxbrew/.linuxbrew/bin/brew "$@"

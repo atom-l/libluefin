@@ -55,6 +55,18 @@ export HOMEBREW_INSTALL_FROM_API=1
 EOF
 chmod 644 /etc/profile.d/homebrew-mirror.sh
 
+# 设置uupd的homebrew代理
+uupd_config=/etc/uupd/config.json
+uupd_base=$uupd_config
+[[ -f $uupd_base ]] || uupd_base=/usr/lib/uupd/config.json
+brew_wrapper=/usr/bin/libluefin-brew
+test -x "$brew_wrapper"
+uupd_tmp=$(mktemp)
+jq -e --arg path "$brew_wrapper" '.modules.brew.path = $path' "$uupd_base" > "$uupd_tmp"
+install -Dm644 "$uupd_tmp" "$uupd_config"
+rm -f "$uupd_tmp"
+uupd config-dump | jq -e --arg path "$brew_wrapper" '.modules.brew.path == $path' >/dev/null
+
 # 修改镜像信息
 IMAGE_INFO=$(cat /usr/share/ublue-os/image-info.json | jq '
     ."image-name" = "libluefin"
